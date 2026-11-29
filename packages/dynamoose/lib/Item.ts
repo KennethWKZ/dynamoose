@@ -645,22 +645,31 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 	const schema: Schema = model.getInternalProperties(internalProperties).schemaForObject(item);
 	// A tree of the schema's attributes, built once per schema. It is only read here.
 	const root = schema.getInternalProperties(internalProperties).getAttributeTree();
+	// A `0` in the tree is a list index where the schema has a list, and otherwise the name of a map property (such as `data.0`). A schema without number-named properties has only list indices. `getAttributeType` is memoized per schema.
+	const hasNumberNamedProperties = schema.getInternalProperties(internalProperties).hasNumberNamedProperties();
+	const isList = (path: string): boolean => {
+		let types: string[] = [];
+		try {
+			types = [].concat(schema.getAttributeType(path));
+		} catch (e) {} // eslint-disable-line no-empty
+		return types.includes("L");
+	};
 	// explore the tree
-	function traverse (node, treeNode, outPath, callback): void {
+	function traverse (node, treeNode, outPath, callback, standardPath = ""): void {
 		callback(outPath);
 		if (Object.keys(treeNode).length === 0) { // a leaf
 			return;
 		}
 
 		Object.keys(treeNode).forEach((attr) => {
-			if (attr === "0") {
+			if (attr === "0" && (!hasNumberNamedProperties || isList(standardPath))) {
 				// Anything that isn't a non-empty array has no indices to walk, so we fake the path. This covers a missing node, an empty array, a non-array object, and the empty object used for 2d arrays, or arrays within arrays (see PR https://github.com/dynamoose/dynamoose/pull/1034).
 				if (!Array.isArray(node) || node.length == 0) {
 					node = [{}]; // fake the path for arrays
 				}
 				node.forEach((a, index) => {
 					outPath.push(index);
-					traverse(node[index], treeNode[attr], outPath, callback);
+					traverse(node[index], treeNode[attr], outPath, callback, `${standardPath}.0`);
 					outPath.pop();
 				});
 			} else {
@@ -668,7 +677,7 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 					node = {}; // fake the path for properties
 				}
 				outPath.push(attr);
-				traverse(node[attr], treeNode[attr], outPath, callback);
+				traverse(node[attr], treeNode[attr], outPath, callback, standardPath ? `${standardPath}.${attr}` : attr);
 				outPath.pop();
 			}
 		});
@@ -748,7 +757,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			if (validParents.find((parent) => key.startsWith(parent.key) && (parent.infinite || key.split(".").length === parent.key.split(".").length + 1))) {
 				return;
 			}
-			const genericKey = key.replace(/\.\d+/gu, ".0"); // This is a key replacing all list numbers with 0 to standardize things like checking if it exists in the schema
+			const genericKey = schema.getInternalProperties(internalProperties).standardKey(key); // A number under a map is a property name, so it stays. This is a key replacing all list numbers with 0 to standardize things like checking if it exists in the schema
 			const existsInSchema = schemaAttributes.includes(genericKey);
 			if (existsInSchema) {
 				const {isValidType, matchedTypeDetails, typeDetailsArray} = utils.dynamoose.getValueTypeCheckResult(schema, value, genericKey, settings, {"standardKey": true, typeIndexOptionMap});
