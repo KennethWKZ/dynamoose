@@ -953,7 +953,27 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 				return parts.some((_part, index) => keys.has(parts.slice(0, index + 1).join(".")));
 			});
 		}
+		// Whether an attribute is required, read once per attribute rather than once per list element. The key with each list index written as `0` (the schema's standard key, so a number-named map property keeps its own entry) is the one the setting is read with. A `required` function isn't cached: it runs for each element, as `requiredCheck` runs it.
+		const requiredByKey = new Map<string, boolean>();
+		const mayBeRequired = (key: string): boolean => {
+			const standardKey = schema.getInternalProperties(internalProperties).standardKey(key);
+			let result = requiredByKey.get(standardKey);
+			if (result === undefined) {
+				const setting = schema.getAttributeSettingValue("required", key, {"returnFunction": true});
+				const settings = Array.isArray(setting) ? setting : [setting];
+				if (settings.some((value) => typeof value === "function")) {
+					return true;
+				}
+				result = settings.some(Boolean);
+				requiredByKey.set(standardKey, result);
+			}
+			return result;
+		};
 		await Promise.all(attributesToCheck.map(async (key) => {
+			// An attribute that isn't required can't fail the check, so its value isn't read.
+			if (!mayBeRequired(key)) {
+				return;
+			}
 			const check = async (): Promise<void> => {
 				const value = utils.object.get(returnObject, key);
 				await schema.requiredCheck(key, value as ValueType);
