@@ -179,7 +179,9 @@ async function sendWithRetries<T> (retry: BatchRetryUnprocessedSettings, request
 }
 async function batchGetItemInChunks (instance: Instance, tableName: string, params: DynamoDB.BatchGetItemInput, settings: BatchSendSettings, keyAttributes: string[]): Promise<DynamoDB.BatchGetItemOutput> {
 	const retry = validRetryUnprocessed(settings.retryUnprocessed);
-	const {Keys, ...requestSettings} = params.RequestItems[tableName];
+	// Each chunk sends the request with its own `Keys`, which replace the request's. Spreading the whole request, rather than an object rest without `Keys`, keeps TypeScript's `__rest` helper out of the build.
+	const request = params.RequestItems[tableName];
+	const {Keys} = request;
 	if (Keys.length <= BATCH_GET_ITEM_LIMIT && retry.attempts === 0 && settings.concurrency === undefined) {
 		return ddb(instance, "batchGetItem", params);
 	}
@@ -191,8 +193,8 @@ async function batchGetItemInChunks (instance: Instance, tableName: string, para
 	const unprocessedKeys: AttributeMap[] = [];
 	await forEachChunk(Math.ceil(Keys.length / BATCH_GET_ITEM_LIMIT), settings.concurrency, async (index, stopped) => {
 		const start = index * BATCH_GET_ITEM_LIMIT;
-		const unprocessed = await sendWithRetries(retry, {...requestSettings, "Keys": Keys.slice(start, start + BATCH_GET_ITEM_LIMIT)}, async (request) => {
-			const response = await ddb(instance, "batchGetItem", {"RequestItems": {[tableName]: request}});
+		const unprocessed = await sendWithRetries(retry, {...request, "Keys": Keys.slice(start, start + BATCH_GET_ITEM_LIMIT)}, async (chunk) => {
+			const response = await ddb(instance, "batchGetItem", {"RequestItems": {[tableName]: chunk}});
 			output.Responses[tableName].push(...response.Responses?.[tableName] ?? []);
 			const unprocessedRequest = response.UnprocessedKeys?.[tableName];
 			return unprocessedRequest?.Keys?.length > 0 ? unprocessedRequest : undefined;
