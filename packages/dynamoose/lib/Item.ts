@@ -678,6 +678,8 @@ Item.attributesWithSchema = async function (item: Item, model: Model<Item>): Pro
 	const result = out.slice(1);
 	return result;
 };
+// `Item.attributesWithSchema` lists the attributes that could exist, so for an empty list it lists the paths of a first element. An element past the end of its list doesn't exist, so the default pass and the required check leave it alone.
+const isPastEndOfList = (parentValue: any, key: string): boolean => Array.isArray(parentValue) && Number(key.slice(key.lastIndexOf(".") + 1)) >= parentValue.length;
 export interface ItemObjectFromSchemaSettings {
 	type: "toDynamo" | "fromDynamo";
 	schema?: Schema;
@@ -794,7 +796,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 					const {isValidType, typeDetailsArray} = utils.dynamoose.getValueTypeCheckResult(schema, defaultValue, key, settings, {typeIndexOptionMap});
 					if (!isValidType) {
 						throw new Error.TypeMismatch(`Expected ${key} to be of type ${typeDetailsArray.map((detail) => detail.dynamicName ? detail.dynamicName() : detail.name.toLowerCase()).join(", ")}, instead found type ${typeof defaultValue}.`);
-					} else if (typeof parentValue !== "undefined" && parentValue !== null) {
+					} else if (typeof parentValue !== "undefined" && parentValue !== null && !isPastEndOfList(parentValue, key)) {
 						utils.object.set(returnObject, key, defaultValue);
 						isDefaultSet = true;
 					}
@@ -953,7 +955,7 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			if (parentKey) {
 				const parentValue = utils.object.get(returnObject, parentKey);
 				const isParentValueUndefined = typeof parentValue === "undefined" || parentValue === null;
-				if (!isParentValueUndefined) {
+				if (!isParentValueUndefined && !isPastEndOfList(parentValue, key)) {
 					await check();
 				}
 			} else {
