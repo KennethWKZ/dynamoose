@@ -483,7 +483,9 @@ await User.update({"id": 1}, {"$SET": {"data": {"profile": {"name": "Charlie"}}}
 // UpdateExpression: SET #a0.#a1.#a2 = :v3
 ```
 
-Only plain objects are flattened. Arrays, Sets, Dates, and Buffers nested inside an object are always written as single leaf values.
+Only plain objects are flattened. Arrays, Sets, Dates, and Buffers nested inside an object are always written as single leaf values, and so is an empty object. Required properties inside a value written whole (such as each object in an array) are still checked; only the properties a merged map leaves out are not.
+
+An empty object passed as the attribute itself (`{"data": {}}`) replaces the attribute with an empty map, as it does without `merge`. A map the schema filters down to nothing (because it doesn't define any of the properties given) is left out of the update.
 
 A nested property set to `undefined` (or `dynamoose.type.UNDEFINED`) is removed at its document path. As with any merge, a nested `default` is not applied, and a nested `required` property throws a `ValidationError`.
 

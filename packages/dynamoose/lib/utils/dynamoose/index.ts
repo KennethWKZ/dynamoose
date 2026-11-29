@@ -5,6 +5,7 @@ import getValueTypeCheckResult from "./getValueTypeCheckResult";
 import {itemToJSON} from "./itemToJSON";
 import emptyKeyValueProblem from "./emptyKeyValueProblem";
 import {wildcard_allowed_check} from "dynamoose-utils";
+import required_values_present from "./required_values_present";
 import attribute_values_equal from "./attribute_values_equal";
 
 export default {
@@ -15,5 +16,6 @@ export default {
 	itemToJSON,
 	emptyKeyValueProblem,
 	wildcard_allowed_check,
+	required_values_present,
 	attribute_values_equal
 };

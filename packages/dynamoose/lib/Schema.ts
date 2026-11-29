@@ -857,6 +857,8 @@ interface SchemaInternalProperties {
 	getIndexAttributes: () => {index: IndexDefinition | IndexDeclaration; attribute: string}[];
 	getTimestampAttributes: () => GetTimestampAttributesType;
 	clearCaches: () => void;
+	requiredAttributes: () => string[];
+	attributeSet: () => Set<string>;
 	setSchemaAttribute: (attribute: string, definition: AttributeDefinition) => void;
 	nestedSchemaFunctions: NestedSchemaFunctions[];
 }
@@ -1196,6 +1198,31 @@ export class Schema extends InternalPropertiesClass<SchemaInternalProperties> {
 				getAttributeTypeDetailsCache.delete(this);
 				getAttributeTypeCache.delete(this);
 				attributesNoArgCache.delete(this);
+				requiredAttributesCache.delete(this);
+				attributeSetCache.delete(this);
+			},
+			// The attributes the schema requires. Found once, and again after the schema changes.
+			"requiredAttributes": (): string[] => {
+				dropStaleCaches(this);
+				let result = requiredAttributesCache.get(this);
+				if (!result) {
+					result = this.attributes().filter((attribute) => {
+						const required = this.getAttributeSettingValue("required", attribute);
+						return Array.isArray(required) ? required.some(Boolean) : Boolean(required);
+					});
+					requiredAttributesCache.set(this, result);
+				}
+				return result;
+			},
+			// The schema's attributes as a set, for checking many paths against it. Found once, and again after the schema changes.
+			"attributeSet": (): Set<string> => {
+				dropStaleCaches(this);
+				let result = attributeSetCache.get(this);
+				if (!result) {
+					result = new Set(this.attributes());
+					attributeSetCache.set(this, result);
+				}
+				return result;
 			},
 			// Adds an attribute after construction. Writing to `schemaObject` directly would leave the caches below holding a stale view of the schema.
 			"setSchemaAttribute": (attribute: string, definition: AttributeDefinition): void => {
@@ -1922,6 +1949,8 @@ const getAttributeValueCache = new WeakMap<Schema, Map<string, AttributeDefiniti
 const getAttributeTypeDetailsCache = new WeakMap<Schema, Map<string, DynamoDBTypeResult | DynamoDBSetTypeResult | DynamoDBTypeResult[] | DynamoDBSetTypeResult[]>>();
 const getAttributeTypeCache = new WeakMap<Schema, Map<string, string | string[]>>();
 const attributesNoArgCache = new WeakMap<Schema, string[]>();
+const requiredAttributesCache = new WeakMap<Schema, string[]>();
+const attributeSetCache = new WeakMap<Schema, Set<string>>();
 // Remembers whether a `typeIndexOptionMap` has any entries, so the common empty case skips the ancestor walk below without inspecting the map more than once.
 // `setSchemaAttribute` moves this generation on. A schema drops its caches the first time it is used after that, because the attribute may belong to a schema it nests.
 let schemaGeneration = 0;
