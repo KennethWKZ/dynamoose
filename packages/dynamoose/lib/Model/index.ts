@@ -1078,8 +1078,19 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 			return keyObjectPromise;
 		};
 
+		// The attribute path (such as `data.tags`) of each value placeholder merge mode writes, so the value's type is looked up by its path and not by its last name, which can belong to a top-level attribute.
+		const mergeValuePaths: {[valueKey: string]: string} = {};
+		// The paths of the values merge mode writes as a whole (anything but a map with properties, or a property it removes), such as `data.people`. Required properties inside them are still checked, while the ones a merged map leaves out are not.
+		const replacedPaths = (path: string, obj: ObjectType): string[] => Object.entries(obj).flatMap(([key, val]) => {
+			if (val === undefined || val === type.UNDEFINED) {
+				return [];
+			}
+			return utils.is_plain_object(val) && Object.keys(val).length > 0 ? replacedPaths(`${path}.${key}`, val) : [`${path}.${key}`];
+		});
+
 		const flattenForMerge = (
 			parentPathParts: string[],
+			attributePath: string,
 			obj: ObjectType,
 			acc: {ExpressionAttributeNames: ObjectType; ExpressionAttributeValues: ObjectType; UpdateExpression: ObjectType},
 			setOperator: string
@@ -1092,7 +1103,7 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 
 				if (utils.is_plain_object(val) && Object.keys(val).length > 0) {
 					index++;
-					flattenForMerge(pathParts, val, acc, setOperator);
+					flattenForMerge(pathParts, `${attributePath}.${key}`, val, acc, setOperator);
 				} else if (val === undefined || val === type.UNDEFINED) {
 					// A property set to `undefined` has no value to set, so its document path is removed, as a top level attribute is.
 					acc.UpdateExpression.REMOVE.push(pathParts.join("."));
@@ -1100,6 +1111,7 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 				} else {
 					const valueKey = `:v${index}`;
 					acc.ExpressionAttributeValues[valueKey] = val;
+					mergeValuePaths[valueKey] = `${attributePath}.${key}`;
 					acc.UpdateExpression.SET.push(`${pathParts.join(".")}${setOperator}${valueKey}`);
 					index++;
 				}
@@ -1138,6 +1150,8 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 			const isMergedObject = (attribute: string, value: any, dynamoType: string | string[]): boolean => mergeEnabled && dynamoType === "M" && value !== null && typeof value === "object" && schema.attributes().some((a) => a.startsWith(`${attribute}.`));
 			// Each value the update sets (`$SET` or a plain value) is converted on its own as it is written, running its attribute's `set`. The schema's `set` is then called once with them and the key, and the update writes what it returns.
 			const convertedSet = new Map<string, any>();
+			// The attributes converted as merged maps. A map given empty isn't merged: it's written as an empty map, as without merge mode.
+			const mergedAttributes = new Set<string>();
 			for (const key of Object.keys(updateObj)) {
 				const value = updateObj[key];
 				const entries = !(typeof value === "object" && updateTypeNames.includes(key)) ? [[key, value]] : key === "$SET" ? Object.entries(value) : [];
@@ -1146,10 +1160,16 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 						continue;
 					}
 					const dynamoType = attributeType(subKey, subValue);
-					const merged = isMergedObject(subKey, subValue, dynamoType);
+					const merged = isMergedObject(subKey, subValue, dynamoType) && Object.keys(subValue).length > 0;
+					if (merged) {
+						mergedAttributes.add(subKey);
+					}
 					const wrapInList = !merged && dynamoType === "L" && !Array.isArray(subValue);
 					// Converted with the schema the update follows, so its `enum`, `validate` and `set` settings apply rather than those of whichever schema matches the attribute alone.
-					const objectFromSchemaSettings = merged ? {...setUpdateType.objectFromSchemaSettings, "schema": schema, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, "required": false} : {"schema": schema, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, ...setUpdateType.objectFromSchemaSettings};
+					const requiredPaths = merged ? replacedPaths(subKey, subValue) : [];
+					// The required attributes at or under the paths written whole: only their values need checking.
+					const requiredUnderPaths = merged ? schema.getInternalProperties(internalProperties).requiredAttributes().filter((attribute) => requiredPaths.some((path) => attribute === path || attribute.startsWith(`${path}.`))) : [];
+					const objectFromSchemaSettings = merged ? {...setUpdateType.objectFromSchemaSettings, "schema": schema, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, "required": requiredUnderPaths.length > 0 ? "nested" : false, requiredPaths, "requiredAttributes": requiredUnderPaths} : {"schema": schema, "type": "toDynamo", "customTypesDynamo": true, "saveUnknown": true, "mapAttributes": true, ...setUpdateType.objectFromSchemaSettings};
 					convertedSet.set(subKey, (await this.Item.objectFromSchema({[subKey]: wrapInList ? [subValue] : subValue}, this, objectFromSchemaSettings as any))[subKey]);
 				}
 			}
@@ -1215,8 +1235,14 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 
 					const dynamoType = attributeType(subKey, subValue);
 
-					if (updateType.name === "$SET" && isMergedObject(subKey, subValue, dynamoType)) {
+					// A map converted whole (given empty) is written whole below.
+					const convertedWhole = convertedSet.has(subKey) && !mergedAttributes.has(subKey);
+					if (updateType.name === "$SET" && !convertedWhole && isMergedObject(subKey, subValue, dynamoType)) {
 						const processed = subValue;
+						// The schema can leave nothing to write, by dropping the properties it doesn't define. The update then leaves the attribute alone.
+						if (Object.keys(processed).length === 0) {
+							continue;
+						}
 						// The merged object is what the update sets for this attribute, so it is what's validated.
 						setAttributes[subKey] = processed;
 						writesValue = true;
@@ -1236,6 +1262,7 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 									accumulator.UpdateExpression["REMOVE"].push(k);
 								} else {
 									accumulator.ExpressionAttributeValues[`:v${index}`] = val;
+									mergeValuePaths[`:v${index}`] = `${attributePath}.${attr}`;
 									accumulator.UpdateExpression["SET"].push(`${k} = :v${index++}`);
 								}
 							}
@@ -1283,7 +1310,7 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 						setAttributes[subKey] = subValue;
 						writesValue = true;
 						index++;
-						flattenForMerge([expressionKey], subValue, accumulator, updateType.operator);
+						flattenForMerge([expressionKey], subKey, subValue, accumulator, updateType.operator);
 					} else {
 						let expressionValue = updateType.attributeOnly ? "" : `:v${index}`;
 						if (!updateType.attributeOnly) {
@@ -1433,10 +1460,8 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 				}
 			}
 
-			Object.entries(returnObject.ExpressionAttributeNames).forEach(([nameKey, attribute]: [string, string]) => {
-				const valueKey = nameKey.replace("#a", ":v");
+			const convertValue = (valueKey: string, attribute: string): void => {
 				const value: ValueType = returnObject.ExpressionAttributeValues[valueKey];
-				if (value === undefined) return; // Skip parent-only names used in merge mode document paths
 				let dynamoType;
 				try {
 					dynamoType = schema.getAttributeType(attribute, value, {"unknownAttributeAllowed": true});
@@ -1446,7 +1471,25 @@ export class Model<T extends ItemCarrier = AnyItem> extends InternalPropertiesCl
 				if (attributeType?.toDynamo && !attributeType.isOfType(value, "fromDynamo")) {
 					returnObject.ExpressionAttributeValues[valueKey] = attributeType.toDynamo(value as any);
 				}
+			};
+			Object.entries(returnObject.ExpressionAttributeNames).forEach(([nameKey, attribute]: [string, string]) => {
+				const valueKey = nameKey.replace("#a", ":v");
+				// A merge mode value is converted by its attribute path below, and a name without a value of its own is a parent in a merge mode path.
+				if (valueKey in mergeValuePaths || returnObject.ExpressionAttributeValues[valueKey] === undefined) {
+					return;
+				}
+				convertValue(valueKey, attribute);
 			});
+			// A merge mode value at a path the schema doesn't define (a `saveUnknown` property) is left as it is: its type would come from the value itself, and only a Set type converts, which a Set value already is.
+			const mergeValues = Object.entries(mergeValuePaths);
+			if (mergeValues.length > 0) {
+				const schemaAttributes = schema.getInternalProperties(internalProperties).attributeSet();
+				mergeValues.forEach(([valueKey, attributePath]) => {
+					if (schemaAttributes.has(attributePath)) {
+						convertValue(valueKey, attributePath);
+					}
+				});
+			}
 
 			// `index` is past every number the update used, including a merged document path's value, which is numbered past its name.
 			if (usesEmptyList) {

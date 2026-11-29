@@ -512,13 +512,13 @@ export class Item extends InternalPropertiesClass<ItemInternalProperties> {
 
 			// First apply custom types conversion to the current item
 			// `saveUnknown` keeps the attributes the schema's saveUnknown setting allows, as `Model.get` does.
-			await this.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "typeCheck": false, "saveUnknown": true});
+			await this.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "typeCheck": false, "saveUnknown": true, "populate": false});
 
 			const returnItem = new (this.getInternalProperties(internalProperties).model).Item(savedItem as any);
 			returnItem.getInternalProperties(internalProperties).storedInDynamo = true;
 
 			// Apply custom types conversion and the schema's alias names, so the item looks as `Model.get` returns it
-			await returnItem.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "saveUnknown": true, "mapAttributes": true});
+			await returnItem.conformToSchema({"customTypesDynamo": true, "type": "fromDynamo", "saveUnknown": true, "mapAttributes": true, "populate": false});
 
 			return returnItem;
 		})();
@@ -692,6 +692,10 @@ export interface ItemObjectFromSchemaSettings {
 	// `false` runs only the attribute `set` and `get` functions, for a caller that runs the schema's own `set` itself (`Model.update` runs it once with the key and every attribute it sets).
 	schemaModifiers?: boolean;
 	required?: boolean | "nested";
+	// With `required: "nested"`, the paths whose attributes are checked. Without it, every key of the object is a path.
+	requiredPaths?: string[];
+	// With `requiredPaths`: the schema's required attributes at or under them. When each of their values is there, the required check has nothing to find, so it doesn't walk the object.
+	requiredAttributes?: string[];
 	enum?: boolean;
 	populate?: boolean;
 	combine?: boolean;
@@ -926,11 +930,13 @@ Item.objectFromSchema = async function (object: any, model: Model<Item>, setting
 			}
 		}
 	}
-	if (settings.required) {
+	// Merge mode passes the required attributes it writes. When each of their values is there, none can be missing and the walk below is skipped. Otherwise it runs, and reports the first missing one as it always has.
+	const requiredValuesPresent = Boolean(settings.requiredAttributes) && settings.requiredAttributes.every((attribute) => utils.dynamoose.required_values_present(returnObject, attribute));
+	if (settings.required && !requiredValuesPresent) {
 		let attributesToCheck = await Item.attributesWithSchema(returnObject, model);
 		if (settings.required === "nested") {
-			// Flatten the item once: an attribute is checked when it, or one of its parents, is in the item.
-			const keys = new Set(utils.object.keys(returnObject));
+			// Flatten the item once: an attribute is checked when it, or one of its parents, is in the item (or in `requiredPaths`).
+			const keys = new Set(settings.requiredPaths || utils.object.keys(returnObject));
 			attributesToCheck = attributesToCheck.filter((attribute) => {
 				const parts = attribute.split(".");
 				return parts.some((_part, index) => keys.has(parts.slice(0, index + 1).join(".")));
@@ -987,7 +993,8 @@ Item.prototype.toDynamo = async function (this: Item, settings: Partial<ItemObje
 // This function will modify the item to conform to the Schema
 Item.prototype.conformToSchema = async function (this: Item, settings: ItemObjectFromSchemaSettings = {"type": "fromDynamo"}): Promise<Item> {
 	let item = this;
-	if (settings.type === "fromDynamo") {
+	// `populate: false` skips the table's response population, for an item that was just written rather than read.
+	if (settings.type === "fromDynamo" && settings.populate !== false) {
 		item = await this.prepareForResponse();
 	}
 	const model = item.getInternalProperties(internalProperties).model;
