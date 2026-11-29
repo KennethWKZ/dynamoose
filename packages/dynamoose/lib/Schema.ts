@@ -857,6 +857,8 @@ interface SchemaInternalProperties {
 	getIndexAttributes: () => {index: IndexDefinition | IndexDeclaration; attribute: string}[];
 	getTimestampAttributes: () => GetTimestampAttributesType;
 	clearCaches: () => void;
+	standardKey: (key: string) => string;
+	hasNumberNamedProperties: () => boolean;
 	requiredAttributes: () => string[];
 	attributeSet: () => Set<string>;
 	setSchemaAttribute: (attribute: string, definition: AttributeDefinition) => void;
@@ -1198,9 +1200,12 @@ export class Schema extends InternalPropertiesClass<SchemaInternalProperties> {
 				getAttributeTypeDetailsCache.delete(this);
 				getAttributeTypeCache.delete(this);
 				attributesNoArgCache.delete(this);
+				numberNamedPropertiesCache.delete(this);
 				requiredAttributesCache.delete(this);
 				attributeSetCache.delete(this);
 			},
+			"standardKey": (key: string): string => standardKeyFor(this, key),
+			"hasNumberNamedProperties": (): boolean => hasNumberNamedProperties(this),
 			// The attributes the schema requires. Found once, and again after the schema changes.
 			"requiredAttributes": (): string[] => {
 				dropStaleCaches(this);
@@ -1587,8 +1592,8 @@ export class Schema extends InternalPropertiesClass<SchemaInternalProperties> {
 	getAttributeType (key: string, value?: ValueType, settings?: SchemaGetAttributeTypeSettings): string | string[] {
 		try {
 			// The cache below is keyed on the standardized key alone since this branch never uses `value` or `settings`. The value dependent `unknownAttributeAllowed` path in the `catch` below is left uncached.
-			const standardKey = key.replace(/\.\d+/gu, ".0");
 			dropStaleCaches(this);
+			const standardKey = standardKeyFor(this, key, true);
 			let cache = getAttributeTypeCache.get(this);
 			if (!cache) {
 				cache = new Map();
@@ -1949,6 +1954,7 @@ const getAttributeValueCache = new WeakMap<Schema, Map<string, AttributeDefiniti
 const getAttributeTypeDetailsCache = new WeakMap<Schema, Map<string, DynamoDBTypeResult | DynamoDBSetTypeResult | DynamoDBTypeResult[] | DynamoDBSetTypeResult[]>>();
 const getAttributeTypeCache = new WeakMap<Schema, Map<string, string | string[]>>();
 const attributesNoArgCache = new WeakMap<Schema, string[]>();
+const numberNamedPropertiesCache = new WeakMap<Schema, boolean>();
 const requiredAttributesCache = new WeakMap<Schema, string[]>();
 const attributeSetCache = new WeakMap<Schema, Set<string>>();
 // Remembers whether a `typeIndexOptionMap` has any entries, so the common empty case skips the ancestor walk below without inspecting the map more than once.
@@ -1999,6 +2005,54 @@ function schemaMemoKey (standardKey: string, typeIndexOptionMap?: {}): string {
 
 // The definitions of an attribute's types when it has several, given as a list (`[defA, defB]`) or as its `type` setting (`{"type": [defA, defB]}`).
 // A `type` setting next to a `schema` setting (`{"type": [dynamoose.type.NULL, Object], "schema": {...}}`) lists plain types that share that schema, so the attribute's own definition holds the nested attributes, as for a single type.
+// Whether the schema has a nested map property named by a number (such as `data.3`). Found once per schema from its definitions, and again after the schema changes. Only such a schema needs `standardKeyFor` to walk the schema; any other schema writes every number in a path as `0`, as before.
+// `cachesChecked` is for callers that just ran `dropStaleCaches` for the schema.
+function hasNumberNamedProperties (schema: Schema, cachesChecked = false): boolean {
+	if (!cachesChecked) {
+		dropStaleCaches(schema);
+	}
+	let result = numberNamedPropertiesCache.get(schema);
+	if (result === undefined) {
+		const seen = new Set<any>();
+		const scanDefinition = (definition: any): boolean => {
+			const types = typeDefinitions(definition);
+			if (types) {
+				return types.some(scanDefinition);
+			}
+			if (!definition || typeof definition !== "object" || seen.has(definition)) {
+				return false;
+			}
+			seen.add(definition);
+			const nested = definition.schema;
+			if (Array.isArray(nested)) {
+				return nested.some(scanDefinition);
+			}
+			return Boolean(nested) && typeof nested === "object" && (Object.keys(nested).some((name) => /^\d+$/u.test(name)) || scanProperties(nested));
+		};
+		const scanProperties = (properties: any): boolean => Object.values(properties).some(scanDefinition);
+		result = scanProperties(schema.getInternalProperties(internalProperties).schemaObject);
+		numberNamedPropertiesCache.set(schema, result);
+	}
+	return result;
+}
+// The attribute path with each list index written as `0`, as the schema names list elements (`people.3.id` is `people.0.id`). A number is a list index only where the schema has a list; under a map it is the name of a property, such as `data.3` for a map with a "3" property.
+function standardKeyFor (schema: Schema, key: string, cachesChecked = false): string {
+	if (!hasNumberNamedProperties(schema, cachesChecked)) {
+		return key.replace(/\.\d+/gu, ".0");
+	}
+	if (!/\.\d/u.test(key)) {
+		return key;
+	}
+	let definitions: any[] = [{"schema": schema.getInternalProperties(internalProperties).schemaObject}];
+	return key.split(".").map((part) => {
+		const candidates = utils.array_flatten(definitions.map((definition) => typeDefinitions(definition) || [definition])).filter((definition) => definition && typeof definition === "object");
+		const isList = candidates.some((definition) => Array.isArray(definition.schema));
+		const isMapProperty = candidates.some((definition) => definition.schema && !Array.isArray(definition.schema) && typeof definition.schema === "object" && part in definition.schema);
+		const standardPart = isList && !isMapProperty && /^\d+$/u.test(part) ? "0" : part;
+		definitions = candidates.map((definition) => utils.object.get(definition.schema, standardPart));
+		return standardPart;
+	}).join(".");
+}
 function typeDefinitions (definition: any): any[] | undefined {
 	if (Array.isArray(definition)) {
 		return definition;
@@ -2006,8 +2060,8 @@ function typeDefinitions (definition: any): any[] | undefined {
 	return definition && typeof definition === "object" && Array.isArray(definition.type) && !definition.schema ? definition.type : undefined;
 }
 Schema.prototype.getAttributeValue = function (this: Schema, key: string, settings?: {standardKey?: boolean; typeIndexOptionMap?: {}}): AttributeDefinition {
-	const standardKey = settings?.standardKey ? key : key.replace(/\.\d+/gu, ".0");
 	dropStaleCaches(this);
+	const standardKey = settings?.standardKey ? key : standardKeyFor(this, key, true);
 	let cache = getAttributeValueCache.get(this);
 	if (!cache) {
 		cache = new Map();
@@ -2078,8 +2132,8 @@ function retrieveTypeInfo (type: string, isSet: boolean, key: string, typeSettin
 }
 // TODO: using too many `as` statements in the function below. We should clean this up.
 Schema.prototype.getAttributeTypeDetails = function (this: Schema, key: string, settings: {standardKey?: boolean; typeIndexOptionMap?: {}} = {}): DynamoDBTypeResult | DynamoDBSetTypeResult | DynamoDBTypeResult[] | DynamoDBSetTypeResult[] {
-	const standardKey = settings.standardKey ? key : key.replace(/\.\d+/gu, ".0");
 	dropStaleCaches(this);
+	const standardKey = settings.standardKey ? key : standardKeyFor(this, key, true);
 	let cache = getAttributeTypeDetailsCache.get(this);
 	if (!cache) {
 		cache = new Map();

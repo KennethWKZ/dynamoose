@@ -55,6 +55,7 @@
 
 ### Bug Fixes
 
+- Fixed a map attribute with properties named by numbers (such as `{"0": String, "3": Number}`) being read as a list: each number-named property took its type, `required`, `default`, `enum` and other settings from the `"0"` property (so a valid `data.3` failed the type check, and a missing required `data.3` or its default was ignored), and an unknown number-named property wasn't removed. A number in an attribute path is now a list index only where the schema has a list
 - Fixed an empty list (`[]`) of an attribute whose list elements are `required` failing with `ValidationError: tags.0 is a required property`, in `item.save`, `Model.create` and `Model.update`, including empty lists inside a list. Also fixed an empty list of an attribute whose list elements have a `default` being saved with one element set to that default instead of empty. A list of objects already behaved this way, and a missing list is unchanged
 - Fixed `Model.update` with `{"merge": true}` converting a nested value by the type of a top-level attribute with the same last name, such as a list under `data.tags` sent as a string set because a top-level `tags` attribute is a Set
 - Fixed `Model.update` with `{"merge": true}` sending a request DynamoDB rejects for an empty map (`{"data": {}}`) or a map the schema filters down to nothing. An empty map now replaces the attribute, as without `merge`, and a filtered-out map is left out of the update
