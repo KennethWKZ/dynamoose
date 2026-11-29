@@ -15,6 +15,8 @@ If you pass an object into `Model.query` the object for each key should contain 
 
 A key condition needs a value. If the value of a key condition (on a hashKey or rangeKey attribute of the table or of the index the query uses, including each attribute of a multi-attribute index key) is `undefined`, `null`, an empty string or an empty binary value, `query.exec` throws an `InvalidParameter` error before sending the request, for both `Cat.query("breed").eq(value)` and `Cat.query({"breed": value})`. DynamoDB rejects such a query. On any other attribute, a `null` value is compared with DynamoDB's `NULL` type and an empty string is sent as it is.
 
+A condition on a hashKey or rangeKey attribute of the table or of the index the query uses (including each attribute of a multi-attribute index key) must be one a key condition takes: `eq`, `lt`, `le`, `gt`, `ge`, `between` or `beginsWith`. Any other, such as `in`, `not().eq()`, `contains` or `exists`, would go in the `FilterExpression`, which DynamoDB rejects for a key attribute, so the query throws an `InvalidParameter` error before it is sent. For a set of values, run one query per value, or query an index where the attribute isn't a key.
+
 :::note
 If you use a raw DynamoDB condition object you must specify the index name using [`query.using(index)`](#queryusingindex). This only applies if you pass in a raw condition object (not using the Dynamoose Condition helper methods).
 :::

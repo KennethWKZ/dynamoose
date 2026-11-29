@@ -400,10 +400,10 @@ describe("Missing and empty values", () => {
 			await expectRejectedBeforeSending(Blob.query("id").eq(Buffer.alloc(0)).exec(), keyConditionError("id", "empty"));
 		});
 
-		it("Should not check a key attribute that a comparison keeps in the filter", async () => {
-			// `ne` can't be a key condition, so the range key stays in the FilterExpression, which this check leaves alone.
-			await Account.query("pk").eq("a").where("sk").ne(null).exec();
-			expect(requests[0].request.FilterExpression).toEqual("#a1 <> :v1");
+		it("Should refuse a key attribute that a comparison would keep in the filter", async () => {
+			// `ne` can't be a key condition, and DynamoDB refuses a key attribute in the FilterExpression, so the query fails before it's sent.
+			await expect(Account.query("pk").eq("a").where("sk").ne(null).exec()).rejects.toThrow(/filters on its key attribute "sk"/);
+			expect(requests).toEqual([]);
 		});
 
 		const validQueries = [
